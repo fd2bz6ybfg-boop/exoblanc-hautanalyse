@@ -17,14 +17,25 @@
 
 <main>
   <section id="start" class="card">
-    <h1>Foto der Kundin</h1>
+    <h1>Hautanalyse</h1>
     <p>Gesicht gerade in die Kamera, ohne Make-up, gleichmäßiges Licht von vorn, keine Brille.</p>
-    <label class="btn">
-      Foto aufnehmen oder auswählen
-      <input id="file" type="file" accept="image/*" capture="user" hidden>
-    </label>
-    <p class="small">Das Foto bleibt auf diesem Gerät. Es wird nicht hochgeladen oder gespeichert.</p>
+    <button class="btn" id="go">Analyse starten</button>
+    <p class="small">Die Bilder bleiben auf diesem Gerät. Sie werden nicht hochgeladen oder gespeichert.</p>
     <p id="status" class="small"></p>
+  </section>
+
+  <section id="scan" hidden>
+    <div class="cam">
+      <video id="video" playsinline muted></video>
+      <div class="guide"></div>
+      <div id="count"></div>
+    </div>
+    <p class="center step">1. Bereich wählen &nbsp; 2. Aufnehmen</p>
+    <div class="tabs" id="cats"></div>
+    <button class="btn shot" id="shoot" disabled>Aufnehmen</button>
+    <input id="file" type="file" accept="image/*" capture="user" hidden>
+    <p id="scanStatus" class="small center"></p>
+    <button class="btn ghost" id="toSummary" hidden>Fertig, zur Übersicht</button>
   </section>
 
   <section id="result" hidden>
@@ -35,16 +46,24 @@
       <div id="regions"></div>
       <label class="op">Deckkraft <input id="opacity" type="range" min="0" max="100" value="85"></label>
       <div id="legend"></div>
-      <p class="note">Die Haut wird auf einer Skala von 1 (sehr leicht) bis 5 (sehr stark) eingestuft.
-        Links und rechts wie im Bild. Schätzung aus einem Foto, keine Messung und keine medizinische Diagnose.
+      <p class="note">Skala von 1 (sehr leicht) bis 5 (sehr stark). Links und rechts wie im Bild.
+        Schätzung aus einem Foto, keine Messung und keine medizinische Diagnose.
         Licht, Kamera und Make-up verändern das Ergebnis.</p>
-      <button class="btn ghost" id="again">Neues Foto</button>
+      <button class="btn" id="next">Nächster Bereich</button>
+      <button class="btn ghost" id="done">Fertig, zur Übersicht</button>
     </aside>
     <div class="viewer">
-      <div class="tabs" id="tabs"></div>
       <canvas id="view3d"></canvas>
       <p class="small center">Zum Drehen das Gesicht mit dem Finger oder der Maus ziehen.</p>
     </div>
+  </section>
+
+  <section id="summary" class="card" hidden>
+    <h1>Übersicht</h1>
+    <p class="small">Skala von 1 (sehr leicht) bis 5 (sehr stark). Antippen zeigt das Ergebnis noch einmal.</p>
+    <div id="sumList"></div>
+    <p class="note">Schätzung aus Fotos, keine Messung und keine medizinische Diagnose.</p>
+    <button class="btn" id="restart">Neue Kundin</button>
   </section>
 </main>
 

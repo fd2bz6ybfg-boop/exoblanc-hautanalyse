@@ -16,8 +16,8 @@ const NOSTRILS = [64,98,97,2,326,327,294]; // Unterkante der Nase mit den Nasenl
 const CATS = [
   { id: 'wrinkles', name: 'Falten',         k: 9,  color: [150, 255, 60] },
   { id: 'texture',  name: 'Hautstruktur',   k: 5 },
-  { id: 'spots',    name: 'Pigmentflecken', k: 40, color: [120, 70, 35] },
   { id: 'red',      name: 'Rötungen',       k: 9,  color: [200, 25, 40] },
+  { id: 'spots',    name: 'Pigmentflecken', k: 40, color: [120, 70, 35] },
 ];
 const REGIONS = ['Stirn', 'Unter dem Auge links', 'Unter dem Auge rechts', 'Wange links', 'Wange rechts', 'Nase & Mund'];
 const LEVELS = [
@@ -26,44 +26,120 @@ const LEVELS = [
 ];
 
 const $ = (id) => document.getElementById(id);
-let landmarker;
+const screens = ['start', 'scan', 'result', 'summary'];
+const go = (id) => screens.forEach(x => { $(x).hidden = x !== id; });
+let landmarker, stream, cat = null;
+const results = {}; // je Bereich: { a, lm, src }
 
-$('file').addEventListener('change', async (e) => {
-  const f = e.target.files[0];
-  if (!f) return;
-  try {
-    await run(f);
-  } catch (err) {
-    console.error(err);
-    $('status').textContent = err.message;
+// Bereichs-Knöpfe auf dem Kamera-Bildschirm
+for (const c of CATS) {
+  const b = document.createElement('button');
+  b.textContent = c.name; b.dataset.id = c.id;
+  b.onclick = () => { cat = c; markCats(); $('shoot').disabled = false; };
+  $('cats').append(b);
+}
+function markCats() {
+  for (const b of $('cats').children) {
+    b.classList.toggle('on', cat?.id === b.dataset.id);
+    b.classList.toggle('done', !!results[b.dataset.id]);
   }
-  e.target.value = '';
-});
-$('again').addEventListener('click', () => { $('result').hidden = true; $('start').hidden = false; $('status').textContent = ''; });
-
-async function run(file) {
-  $('status').textContent = 'Analyse läuft …';
-  if (!landmarker) {
-    const files = await FilesetResolver.forVisionTasks('./vendor/mediapipe/wasm');
-    landmarker = await FaceLandmarker.createFromOptions(files, {
-      baseOptions: { modelAssetPath: './vendor/mediapipe/face_landmarker.task' },
-      runningMode: 'IMAGE', numFaces: 1,
-    });
-  }
-  const img = await loadImage(file);
-  const res = landmarker.detect(img);
-  if (!res.faceLandmarks.length) throw new Error('Kein Gesicht gefunden. Bitte ein Foto von vorn mit gutem Licht nehmen.');
-  const lm = res.faceLandmarks[0];
-  const a = analyse(img, lm);
-  $('start').hidden = true;
-  $('result').hidden = false;
-  show(a, lm, img);
+  $('toSummary').hidden = !Object.keys(results).length;
 }
 
+$('go').onclick = async () => {
+  $('status').textContent = 'Kamera wird gestartet …';
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 1280 } }, audio: false });
+    $('video').srcObject = stream; await $('video').play();
+    $('scanStatus').textContent = '';
+  } catch {
+    stream = null; $('video').parentElement.hidden = true;
+    $('scanStatus').textContent = 'Kamera nicht verfügbar. Beim Aufnehmen wird stattdessen ein Foto ausgewählt.';
+  }
+  cat = null; markCats(); $('shoot').disabled = true; go('scan');
+};
+
+$('shoot').onclick = async () => {
+  if (!stream) return $('file').click();
+  $('shoot').disabled = true;
+  for (const n of [3, 2, 1]) { $('count').textContent = n; await wait(1000); }
+  $('count').textContent = '';
+  const v = $('video'), c = canvas(v.videoWidth, v.videoHeight);
+  c.ctx.translate(c.el.width, 0); c.ctx.scale(-1, 1); // wie ein Spiegel, so wie auf dem Bildschirm
+  c.ctx.drawImage(v, 0, 0);
+  await analyseAndShow(c.el);
+};
+$('file').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (f) await analyseAndShow(await loadImage(f));
+};
+
+async function analyseAndShow(src) {
+  $('scanStatus').textContent = `${cat.name} wird analysiert …`;
+  try {
+    if (!landmarker) {
+      const files = await FilesetResolver.forVisionTasks('./vendor/mediapipe/wasm');
+      landmarker = await FaceLandmarker.createFromOptions(files, {
+        baseOptions: { modelAssetPath: './vendor/mediapipe/face_landmarker.task' },
+        runningMode: 'IMAGE', numFaces: 1,
+      });
+    }
+    const res = landmarker.detect(src);
+    if (!res.faceLandmarks.length) throw new Error('Kein Gesicht erkannt. Bitte gerade in die Kamera schauen und noch einmal aufnehmen.');
+    const lm = res.faceLandmarks[0];
+    results[cat.id] = { a: analyse(src, lm), lm, src };
+    $('scanStatus').textContent = '';
+    showResult(cat);
+  } catch (err) {
+    console.error(err);
+    $('scanStatus').textContent = err.message;
+  }
+  $('shoot').disabled = false;
+}
+
+function showResult(c) {
+  go('result');
+  const r = results[c.id];
+  showPanel(r.a, c);
+  show(r.a, r.lm, r.src, c);
+}
+
+$('next').onclick = () => {
+  const open = CATS.find(c => !results[c.id]);
+  cat = open || null; markCats(); $('shoot').disabled = !cat; go('scan');
+};
+$('done').onclick = $('toSummary').onclick = () => { showSummary(); go('summary'); };
+$('restart').onclick = () => {
+  for (const k in results) delete results[k];
+  stream?.getTracks().forEach(t => t.stop()); stream = null;
+  $('video').parentElement.hidden = false; $('status').textContent = '';
+  go('start');
+};
+
+function showSummary() {
+  const list = $('sumList'); list.innerHTML = '';
+  for (const c of CATS) {
+    const r = results[c.id];
+    const row = document.createElement('div'); row.className = 'sum';
+    if (!r) {
+      row.innerHTML = `<div><div class="name">${c.name}</div><span class="small">nicht gemessen</span></div>`;
+    } else {
+      const s = r.a.scores[c.id], map = document.createElement('canvas');
+      drawMap(r.a, s, map);
+      row.append(map);
+      row.insertAdjacentHTML('beforeend', `<div style="flex:1"><div class="name">${c.name}</div>
+        <div class="ov-row"><b>${s.overall.toFixed(1)}</b>${bar(s.overall)}</div></div>`);
+      row.onclick = () => showResult(c);
+    }
+    list.append(row);
+  }
+}
+
+const wait = (ms) => new Promise(r => setTimeout(r, ms));
 function loadImage(file) {
   return new Promise((ok, fail) => {
     const img = new Image();
-    img.onload = () => ok(img);
+    img.onload = () => { const c = canvas(img.naturalWidth, img.naturalHeight); c.ctx.drawImage(img, 0, 0); ok(c.el); };
     img.onerror = () => fail(new Error('Das Foto konnte nicht geöffnet werden.'));
     img.src = URL.createObjectURL(file);
   });
@@ -71,7 +147,7 @@ function loadImage(file) {
 
 // ---------- Analyse ----------
 function analyse(img, lm) {
-  const iw = img.naturalWidth, ih = img.naturalHeight;
+  const iw = img.width, ih = img.height;
   const xs = lm.map(p => p.x * iw), ys = lm.map(p => p.y * ih);
   const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
   const m = 0.08 * (maxX - minX);
@@ -179,24 +255,24 @@ function bar(v, avgText = '') {
 
 function showPanel(a, cat) {
   const s = a.scores[cat.id];
-  $('overall').innerHTML = `<div class="ov-top"><span>Gesamt · ${cat.name}</span></div>
+  $('overall').innerHTML = `<div class="ov-top"><span>${cat.name} · Gesamt</span></div>
     <div class="ov-row"><b>${s.overall.toFixed(1)}</b>${bar(s.overall)}</div>`;
   $('overall').style.borderColor = rgb(levelColor(s.overall));
   $('regions').innerHTML = REGIONS.map((name, r) => `<div class="reg"><span>${name}</span>
     <div class="ov-row"><b>${s.regions[r].toFixed(1)}</b>${bar(s.regions[r])}</div></div>`).join('');
   $('legend').innerHTML = LEVELS.map(([name, col], i) =>
     `<div class="lvl" style="background:${rgb(col)}"><span>${i + 1} ${name}</span><b>${s.levels[i]} %</b></div>`).join('');
-  drawMap(a, s);
+  drawMap(a, s, $('map'));
 }
 
 // Kleine Gesichtskarte: jeder Bereich in der Farbe seiner Stufe, mit Zahl
-function drawMap(a, s) {
+function drawMap(a, s, el) {
   const { W, H } = a, big = canvas(W, H);
   big.ctx.fillStyle = '#5a5a5a'; poly(big.ctx, a.oval); big.ctx.fill();
   const d = big.ctx.getImageData(0, 0, W, H);
   for (let i = 0; i < W * H; i++) if (a.region[i] >= 0) d.data.set([...levelColor(s.regions[a.region[i]]), 255], i * 4);
   big.ctx.putImageData(d, 0, 0);
-  const el = $('map'), sc = 150 / W;
+  const sc = 150 / W;
   el.width = 150; el.height = Math.round(H * sc);
   const c = el.getContext('2d');
   c.drawImage(big.el, 0, 0, el.width, el.height);
@@ -225,15 +301,15 @@ function overlay(a, cat) {
 }
 function tex(el) { const t = new THREE.CanvasTexture(el); t.colorSpace = THREE.SRGBColorSpace; return t; }
 
-let renderer;
-function show(a, lm, img) {
+let renderer, controls;
+function show(a, lm, img, cat) {
   const el = $('view3d');
   const size = el.clientWidth;
   if (!renderer) renderer = new THREE.WebGLRenderer({ canvas: el, antialias: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(window.devicePixelRatio);
   renderer.setSize(size, size, false);
 
-  const iw = img.naturalWidth, ih = img.naturalHeight, S = a.crop.w;
+  const iw = img.width, ih = img.height, S = a.crop.w;
   const pos = [], uv = [];
   for (const p of lm.slice(0, 468)) {
     const x = p.x * iw - a.crop.x, y = p.y * ih - a.crop.y;
@@ -257,7 +333,8 @@ function show(a, lm, img) {
 
   const cam = new THREE.PerspectiveCamera(30, 1, .01, 10);
   cam.position.set(0, 0, 2.3);
-  const ctl = new OrbitControls(cam, el);
+  controls?.dispose();
+  const ctl = controls = new OrbitControls(cam, el);
   ctl.enablePan = false; ctl.minDistance = 1.4; ctl.maxDistance = 3.5;
   ctl.minAzimuthAngle = -1.1; ctl.maxAzimuthAngle = 1.1;
   ctl.minPolarAngle = 1.0; ctl.maxPolarAngle = 2.1;
@@ -265,20 +342,7 @@ function show(a, lm, img) {
   $('opacity').oninput = (e) => { layerMat.opacity = e.target.value / 100; };
   layerMat.opacity = $('opacity').value / 100;
 
-  const cache = {}, tabs = $('tabs');
-  tabs.innerHTML = '';
-  for (const cat of CATS) {
-    const b = document.createElement('button');
-    b.textContent = cat.name;
-    b.onclick = () => {
-      tabs.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
-      layerMat.map = cache[cat.id] ||= overlay(a, cat); layerMat.needsUpdate = true;
-      showPanel(a, cat);
-    };
-    tabs.append(b);
-  }
-  tabs.firstChild.click();
-
+  layerMat.map = overlay(a, cat);
   renderer.setAnimationLoop(() => { ctl.update(); renderer.render(scene, cam); });
 }
 
