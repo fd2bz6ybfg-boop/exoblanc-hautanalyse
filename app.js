@@ -35,9 +35,13 @@ const results = {}; // je Bereich: { a, lm, src }
 for (const c of CATS) {
   const b = document.createElement('button');
   b.textContent = c.name; b.dataset.id = c.id;
-  b.onclick = () => { cat = c; markCats(); $('shoot').disabled = false; };
+  b.onclick = () => { cat = c; markCats(); ready(); };
   $('cats').append(b);
 }
+// Aufnehmen erst, wenn ein Bereich gewählt ist und die Kundin eingewilligt hat
+function ready() { $('shoot').disabled = !(cat && $('consent').checked); }
+$('consent').onchange = ready;
+
 function markCats() {
   for (const b of $('cats').children) {
     b.classList.toggle('on', cat?.id === b.dataset.id);
@@ -58,7 +62,7 @@ async function startCamera() {
     stream = null; $('video').parentElement.hidden = true;
     $('scanStatus').textContent = 'Kamera nicht verfügbar. Beim Aufnehmen wird stattdessen ein Foto ausgewählt.';
   }
-  cat = null; markCats(); $('shoot').disabled = true; go('scan');
+  cat = null; markCats(); ready(); go('scan');
 }
 
 $('shoot').onclick = async () => {
@@ -96,7 +100,7 @@ async function analyseAndShow(src) {
     console.error(err);
     $('scanStatus').textContent = err.message;
   }
-  $('shoot').disabled = false;
+  ready();
 }
 
 function showResult(c) {
@@ -108,12 +112,12 @@ function showResult(c) {
 
 $('next').onclick = () => {
   const open = CATS.find(c => !results[c.id]);
-  cat = open || null; markCats(); $('shoot').disabled = !cat; go('scan');
+  cat = open || null; markCats(); ready(); go('scan');
 };
 $('done').onclick = $('toSummary').onclick = () => { showSummary(); go('summary'); };
 $('restart').onclick = () => {
   for (const k in results) delete results[k];
-  cat = null; markCats(); $('shoot').disabled = true; $('scanStatus').textContent = '';
+  cat = null; $('consent').checked = false; markCats(); ready(); $('scanStatus').textContent = '';
   go('scan');
 };
 
