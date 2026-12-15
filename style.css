@@ -1,14 +1,16 @@
-:root { --navy: #1C4B7C; --silver: #c9ced6; --bg: #0d1726; --card: #14223a; --text: #eef2f7; }
+:root { --navy: #1C4B7C; --silver: #c9ced6; --ice: #cfe8f5; --bg: #0d1726; --card: #14223a; --text: #eef2f7; }
+[hidden] { display: none !important; }
 * { box-sizing: border-box; }
 body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
 header { display: flex; justify-content: space-between; align-items: baseline; padding: 16px 24px; border-bottom: 1px solid #ffffff14; }
+.logo, h1, h2, h3 { font-family: Georgia, "Times New Roman", serif; }
 .logo { font-weight: 700; letter-spacing: .2em; }
 .logo span { font-weight: 300; letter-spacing: .05em; color: var(--silver); margin-left: 8px; }
 .hint, .small { font-size: 13px; color: #9aa6b8; }
 .center { text-align: center; }
 main { max-width: 1100px; margin: 0 auto; padding: 24px; }
 .card { background: var(--card); border: 1px solid #ffffff12; border-radius: 16px; padding: 24px; }
-#start, #summary { max-width: 460px; margin: 40px auto; text-align: center; }
+#summary { max-width: 460px; margin: 40px auto; text-align: center; }
 h1, h2 { margin: 0 0 8px; font-weight: 600; }
 .btn { display: inline-block; margin: 16px 0 8px; padding: 14px 22px; border-radius: 999px; border: 0;
   background: var(--navy); color: #fff; font-size: 16px; cursor: pointer; }
@@ -31,7 +33,7 @@ h1, h2 { margin: 0 0 8px; font-weight: 600; }
 .bar5 { position: relative; flex: 1; height: 10px; background: #000; border-radius: 5px; overflow: hidden; }
 .bar5 div { height: 100%; }
 .bar5 span { position: absolute; right: 4px; top: -2px; font-size: 9px; color: #fff; }
-h3 { font-size: 14px; font-weight: 500; text-align: center; margin: 14px 0 6px; color: #c9ced6; }
+h3 { font-size: 14px; font-weight: 500; text-align: center; margin: 14px 0 6px; color: var(--ice); }
 .reg { border-bottom: 1px solid #ffffff10; padding: 6px 0; font-size: 13px; }
 .reg .ov-row b { font-size: 20px; }
 .op { display: flex; align-items: center; gap: 10px; font-size: 13px; margin: 14px 0 10px; }
@@ -42,9 +44,9 @@ h3 { font-size: 14px; font-weight: 500; text-align: center; margin: 14px 0 6px; 
 #scan:not([hidden]) { display: block; max-width: 520px; margin: 0 auto; text-align: center; }
 .cam { position: relative; background: #000; border-radius: 16px; overflow: hidden; height: min(60vh, 640px); }
 .cam video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
-.guide { position: absolute; left: 22%; right: 22%; top: 14%; bottom: 18%; border: 2px dashed #ffffffaa; border-radius: 50%; }
+.guide { position: absolute; left: 22%; right: 22%; top: 14%; bottom: 18%; border: 2px dashed var(--ice); border-radius: 50%; }
 #count { position: absolute; inset: 0; display: grid; place-items: center; font-size: 96px; font-weight: 700; }
-.step { margin: 14px 0 8px; color: #c9ced6; }
+.step { margin: 14px 0 8px; color: var(--ice); }
 .tabs button.done::after { content: " ✓"; }
 .shot { width: 100%; }
 .shot:disabled { opacity: .4; cursor: default; }

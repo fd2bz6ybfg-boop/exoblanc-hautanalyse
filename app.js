@@ -26,7 +26,7 @@ const LEVELS = [
 ];
 
 const $ = (id) => document.getElementById(id);
-const screens = ['start', 'scan', 'result', 'summary'];
+const screens = ['scan', 'result', 'summary'];
 const go = (id) => screens.forEach(x => { $(x).hidden = x !== id; });
 let landmarker, stream, cat = null;
 const results = {}; // je Bereich: { a, lm, src }
@@ -46,8 +46,10 @@ function markCats() {
   $('toSummary').hidden = !Object.keys(results).length;
 }
 
-$('go').onclick = async () => {
-  $('status').textContent = 'Kamera wird gestartet …';
+// Kamera geht sofort beim Öffnen an
+startCamera();
+async function startCamera() {
+  $('scanStatus').textContent = 'Kamera wird gestartet';
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 1280 } }, audio: false });
     $('video').srcObject = stream; await $('video').play();
@@ -57,7 +59,7 @@ $('go').onclick = async () => {
     $('scanStatus').textContent = 'Kamera nicht verfügbar. Beim Aufnehmen wird stattdessen ein Foto ausgewählt.';
   }
   cat = null; markCats(); $('shoot').disabled = true; go('scan');
-};
+}
 
 $('shoot').onclick = async () => {
   if (!stream) return $('file').click();
@@ -75,7 +77,7 @@ $('file').onchange = async (e) => {
 };
 
 async function analyseAndShow(src) {
-  $('scanStatus').textContent = `${cat.name} wird analysiert …`;
+  $('scanStatus').textContent = `${cat.name} wird analysiert`;
   try {
     if (!landmarker) {
       const files = await FilesetResolver.forVisionTasks('./vendor/mediapipe/wasm');
@@ -111,9 +113,8 @@ $('next').onclick = () => {
 $('done').onclick = $('toSummary').onclick = () => { showSummary(); go('summary'); };
 $('restart').onclick = () => {
   for (const k in results) delete results[k];
-  stream?.getTracks().forEach(t => t.stop()); stream = null;
-  $('video').parentElement.hidden = false; $('status').textContent = '';
-  go('start');
+  cat = null; markCats(); $('shoot').disabled = true; $('scanStatus').textContent = '';
+  go('scan');
 };
 
 function showSummary() {
@@ -139,7 +140,10 @@ const wait = (ms) => new Promise(r => setTimeout(r, ms));
 function loadImage(file) {
   return new Promise((ok, fail) => {
     const img = new Image();
-    img.onload = () => { const c = canvas(img.naturalWidth, img.naturalHeight); c.ctx.drawImage(img, 0, 0); ok(c.el); };
+    img.onload = () => { // gespiegelt wie das Kamerabild, damit links und rechts gleich bleiben
+      const c = canvas(img.naturalWidth, img.naturalHeight);
+      c.ctx.translate(c.el.width, 0); c.ctx.scale(-1, 1); c.ctx.drawImage(img, 0, 0); ok(c.el);
+    };
     img.onerror = () => fail(new Error('Das Foto konnte nicht geöffnet werden.'));
     img.src = URL.createObjectURL(file);
   });
@@ -194,7 +198,7 @@ function analyse(img, lm) {
   }
   const zd = z.getImageData(0, 0, W, H).data;
 
-  // Bereiche (links/rechts so, wie es im Bild zu sehen ist)
+  // Bereiche (Bild ist gespiegelt: links im Bild = links aus Sicht der Kundin)
   const eyeBottom = Math.max(P(145)[1], P(374)[1]), mid = P(168)[0];
   const nmL = Math.min(P(129)[0], P(61)[0]), nmR = Math.max(P(358)[0], P(291)[0]);
   const region = new Int8Array(N).fill(-1);
@@ -231,7 +235,6 @@ function analyse(img, lm) {
       levels: lv.map(n => Math.round(n / inMask.length * 100)),
     };
   }
-  console.log('Rohwerte', Object.fromEntries(CATS.map(ct => [ct.id, scores[ct.id].overall])));
 
   // Mittelpunkte der Bereiche für die Zahlen auf der kleinen Gesichtskarte
   const cx = new Float64Array(6), cy = new Float64Array(6), cn = new Float64Array(6);
@@ -249,8 +252,8 @@ function levelColor(v) { // v auf der Skala 1 bis 5
 }
 const rgb = (c) => `rgb(${c})`;
 
-function bar(v, avgText = '') {
-  return `<div class="bar5"><div style="width:${v / 5 * 100}%;background:linear-gradient(90deg,${rgb(LEVELS[0][1])},${rgb(levelColor(v))})"></div><span>5</span></div>${avgText}`;
+function bar(v) {
+  return `<div class="bar5"><div style="width:${v / 5 * 100}%;background:linear-gradient(90deg,${rgb(LEVELS[0][1])},${rgb(levelColor(v))})"></div><span>5</span></div>`;
 }
 
 function showPanel(a, cat) {
