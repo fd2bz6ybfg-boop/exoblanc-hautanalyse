@@ -28,19 +28,23 @@
   </section>
 
   <section id="result" hidden>
-    <div class="viewer">
-      <canvas id="view3d"></canvas>
-      <div class="tabs" id="tabs"></div>
-      <p class="small center">Zum Drehen das Gesicht mit dem Finger oder der Maus ziehen.</p>
-    </div>
-    <aside class="card">
-      <h2>Hautbild</h2>
-      <div class="total"><span id="total">–</span><small>/ 100</small></div>
-      <div id="scores"></div>
-      <p class="note">Schätzung aus einem Handyfoto, keine Messung und keine medizinische Diagnose.
+    <aside class="card panel">
+      <canvas id="map"></canvas>
+      <div id="overall" class="overall"></div>
+      <h3>Bereiche</h3>
+      <div id="regions"></div>
+      <label class="op">Deckkraft <input id="opacity" type="range" min="0" max="100" value="85"></label>
+      <div id="legend"></div>
+      <p class="note">Die Haut wird auf einer Skala von 1 (sehr leicht) bis 5 (sehr stark) eingestuft.
+        Links und rechts wie im Bild. Schätzung aus einem Foto, keine Messung und keine medizinische Diagnose.
         Licht, Kamera und Make-up verändern das Ergebnis.</p>
       <button class="btn ghost" id="again">Neues Foto</button>
     </aside>
+    <div class="viewer">
+      <div class="tabs" id="tabs"></div>
+      <canvas id="view3d"></canvas>
+      <p class="small center">Zum Drehen das Gesicht mit dem Finger oder der Maus ziehen.</p>
+    </div>
   </section>
 </main>
 

@@ -10,13 +10,19 @@ const EYE_R = [263,466,388,387,386,385,384,398,362,382,381,380,374,373,390,249];
 const BROW_L = [70,63,105,66,107,55,65,52,53,46];
 const BROW_R = [300,293,334,296,336,285,295,282,283,276];
 const LIPS_IN = [78,191,80,81,82,13,312,311,310,415,308,324,318,402,317,14,87,178,88,95];
-const NOSTRILS = [[98,97,2,326,327,294,278,48,64]]; // Nasenlöcher grob ausblenden
+const NOSTRILS = [64,98,97,2,326,327,294]; // Unterkante der Nase mit den Nasenlöchern
 
-const LAYERS = [
-  { id: 'red',   name: 'Rötungen',       color: [229, 72, 77],  k: 260 },
-  { id: 'shine', name: 'Glanz',          color: [245, 197, 66], k: 320 },
-  { id: 'spots', name: 'Pigmentflecken', color: [214, 128, 60], k: 700 },
-  { id: 'lines', name: 'Feine Linien',   color: [61, 220, 132], k: 260 },
+// Bereiche wie im Vorbild-Video. k = Empfindlichkeit für die Skala 1 bis 5
+const CATS = [
+  { id: 'wrinkles', name: 'Falten',         k: 9,  color: [150, 255, 60] },
+  { id: 'texture',  name: 'Hautstruktur',   k: 5 },
+  { id: 'spots',    name: 'Pigmentflecken', k: 40, color: [120, 70, 35] },
+  { id: 'red',      name: 'Rötungen',       k: 9,  color: [200, 25, 40] },
+];
+const REGIONS = ['Stirn', 'Unter dem Auge links', 'Unter dem Auge rechts', 'Wange links', 'Wange rechts', 'Nase & Mund'];
+const LEVELS = [
+  ['sehr leicht', [46, 204, 113]], ['leicht', [126, 217, 87]], ['mittel', [201, 217, 74]],
+  ['stark', [217, 144, 47]], ['sehr stark', [217, 68, 58]],
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -49,10 +55,9 @@ async function run(file) {
   if (!res.faceLandmarks.length) throw new Error('Kein Gesicht gefunden. Bitte ein Foto von vorn mit gutem Licht nehmen.');
   const lm = res.faceLandmarks[0];
   const a = analyse(img, lm);
-  showScores(a.scores);
   $('start').hidden = true;
   $('result').hidden = false;
-  show3d(a, lm, img);
+  show(a, lm, img);
 }
 
 function loadImage(file) {
@@ -71,107 +76,157 @@ function analyse(img, lm) {
   const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
   const m = 0.08 * (maxX - minX);
   const crop = { x: minX - m, y: minY - m, w: maxX - minX + 2 * m, h: maxY - minY + 2 * m };
-  const W = 512, H = Math.round(W * crop.h / crop.w), s = W / crop.w;
+  const W = 512, H = Math.round(W * crop.h / crop.w), s = W / crop.w, N = W * H;
   const P = (i) => [(xs[i] - crop.x) * s, (ys[i] - crop.y) * s];
 
   const photo = canvas(W, H);
   photo.ctx.drawImage(img, crop.x, crop.y, crop.w, crop.h, 0, 0, W, H);
   const px = photo.ctx.getImageData(0, 0, W, H).data;
 
-  // Hautmaske: Gesichtsoval ohne Augen, Brauen, Lippen, Nasenlöcher
+  // Hautmaske: Gesichtsoval ohne Augen, Brauen, Lippen, Nasenlöcher und ohne Rand
   const mk = canvas(W, H), c = mk.ctx;
   c.fillStyle = '#fff'; poly(c, OVAL.map(P)); c.fill();
   c.fillStyle = c.strokeStyle = '#000'; c.lineJoin = 'round';
-  for (const [list, wdt] of [[EYE_L, .05], [EYE_R, .05], [BROW_L, .05], [BROW_R, .05], [LIPS, .03], ...NOSTRILS.map(n => [n, .01])]) {
+  for (const [list, wdt] of [[EYE_L, .05], [EYE_R, .05], [BROW_L, .05], [BROW_R, .05], [LIPS, .03]]) {
     c.lineWidth = wdt * W; poly(c, list.map(P)); c.fill(); c.stroke();
   }
-  // Rand des Ovals etwas abschneiden (Haare, Hintergrund)
-  c.lineWidth = 0.04 * W; poly(c, OVAL.map(P)); c.stroke();
+  c.lineWidth = .04 * W; poly(c, OVAL.map(P)); c.stroke();
+  c.lineWidth = .035 * W; c.beginPath(); NOSTRILS.map(P).forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.stroke();
   const md = c.getImageData(0, 0, W, H).data;
 
-  const N = W * H, L = new Float32Array(N), A = new Float32Array(N), C = new Float32Array(N), mask = new Uint8Array(N);
+  const L = new Float32Array(N), A = new Float32Array(N), inMask = [];
   for (let i = 0; i < N; i++) {
-    const [l, aa, bb] = lab(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
-    L[i] = l; A[i] = aa; C[i] = Math.hypot(aa, bb); mask[i] = md[i * 4] > 128 ? 1 : 0;
+    const [l, aa] = lab(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
+    L[i] = l; A[i] = aa;
+    if (md[i * 4] > 128) inMask.push(i);
   }
-  const inMask = [...mask.keys()].filter(i => mask[i]);
-  const medA = pct(inMask.map(i => A[i]), .5), medC = pct(inMask.map(i => C[i]), .5);
-  const Ls = inMask.map(i => L[i]), L90 = pct(Ls, .9), L99 = pct(Ls, .995);
-
-  const L1 = blur(L, W, H, 1), L4 = blur(L, W, H, 4), L3 = blur(L, W, H, 3);
+  const medA = pct(inMask.map(i => A[i]), .5);
+  const L1 = blur(L, W, H, 1), L3 = blur(L, W, H, 3), L4 = blur(L, W, H, 4);
+  const hp = new Float32Array(N); for (let i = 0; i < N; i++) hp[i] = L1[i] - L4[i];
+  const rough = blur(hp.map(Math.abs), W, H, 3);
   // Fleck = dunkler als die Umgebung in allen Richtungen (Falten und Schatten sind nur quer dunkler)
   const R = 7, dirs = [1, W, W + 1, W - 1].map(d => d * R);
   const spot = (i) => Math.min(...dirs.map(d => ((L3[i + d] ?? L3[i]) + (L3[i - d] ?? L3[i])) / 2 - L3[i]));
 
-  // Zonen für feine Linien: Stirn, Augenwinkel, unter den Augen, Nase-Mund
+  // Zonen, in denen Falten gesucht werden: Stirn, Augenpartie, Nase-Mund
   const zn = canvas(W, H), z = zn.ctx; z.fillStyle = '#fff';
-  const browY = Math.min(...[...BROW_L, ...BROW_R].map(i => P(i)[1]));
+  const browY = mean([...BROW_L, ...BROW_R].map(i => P(i)[1]));
   z.fillRect(0, 0, W, browY - 0.02 * W);
-  const dist = (i, j) => Math.hypot(P(i)[0] - P(j)[0], P(i)[1] - P(j)[1]);
-  const eye = dist(33, 133);
+  const eye = Math.hypot(P(33)[0] - P(133)[0], P(33)[1] - P(133)[1]);
   for (const [i, r, dy] of [[33, .9, 0], [263, .9, 0], [145, .8, .6], [374, .8, .6], [205, .7, 0], [425, .7, 0]]) {
     z.beginPath(); z.arc(P(i)[0], P(i)[1] + dy * eye, r * eye, 0, 7); z.fill();
   }
   const zd = z.getImageData(0, 0, W, H).data;
 
-  const maps = {}, sums = {}, counts = {};
-  for (const l of LAYERS) { maps[l.id] = new Float32Array(N); sums[l.id] = 0; counts[l.id] = 0; }
+  // Bereiche (links/rechts so, wie es im Bild zu sehen ist)
+  const eyeBottom = Math.max(P(145)[1], P(374)[1]), mid = P(168)[0];
+  const nmL = Math.min(P(129)[0], P(61)[0]), nmR = Math.max(P(358)[0], P(291)[0]);
+  const region = new Int8Array(N).fill(-1);
   for (const i of inMask) {
-    const v = {
-      red: clamp((A[i] - medA - 4) / 10),
-      shine: C[i] < medC ? clamp((L[i] - L90) / Math.max(1, L99 - L90)) : 0,
-      spots: clamp((spot(i) - 2) / 5),
-      lines: zd[i * 4] > 128 ? clamp((L4[i] - L1[i] - 2) / 5) : -1,
-    };
-    for (const l of LAYERS) {
-      if (v[l.id] < 0) continue;
-      maps[l.id][i] = v[l.id]; sums[l.id] += v[l.id]; counts[l.id]++;
-    }
+    const x = i % W, y = (i - x) / W;
+    region[i] = y < browY ? 0
+      : x > nmL && x < nmR ? 5
+      : y < eyeBottom + 0.8 * eye ? (x < mid ? 1 : 2)
+      : (x < mid ? 3 : 4);
   }
-  const scores = LAYERS.map(l => {
-    const f = sums[l.id] / Math.max(1, counts[l.id]);
-    return { ...l, score: Math.round(Math.max(10, Math.min(99, 100 - f * l.k))) };
-  });
-  return { W, H, crop, scale: s, photo: photo.el, maps, mask, scores };
+
+  const maps = {};
+  for (const ct of CATS) maps[ct.id] = new Float32Array(N);
+  for (const i of inMask) {
+    maps.wrinkles[i] = zd[i * 4] > 128 ? clamp((L4[i] - L1[i] - 2) / 5) : 0;
+    maps.texture[i] = clamp((rough[i] - 1.2) / 3);
+    maps.spots[i] = clamp((spot(i) - 2) / 5);
+    maps.red[i] = clamp((A[i] - medA - 4) / 10);
+  }
+
+  const scores = {};
+  for (const ct of CATS) {
+    const sum = new Float64Array(6), cnt = new Float64Array(6), lv = [0, 0, 0, 0, 0];
+    let all = 0;
+    for (const i of inMask) {
+      const v = maps[ct.id][i];
+      sum[region[i]] += v; cnt[region[i]]++; all += v;
+      lv[Math.min(4, Math.floor(v * 5))]++;
+    }
+    const toScale = (f) => Math.round(Math.min(5, 1 + f * ct.k) * 10) / 10;
+    scores[ct.id] = {
+      overall: toScale(all / inMask.length),
+      regions: REGIONS.map((_, r) => toScale(sum[r] / Math.max(1, cnt[r]))),
+      levels: lv.map(n => Math.round(n / inMask.length * 100)),
+    };
+  }
+  console.log('Rohwerte', Object.fromEntries(CATS.map(ct => [ct.id, scores[ct.id].overall])));
+
+  // Mittelpunkte der Bereiche für die Zahlen auf der kleinen Gesichtskarte
+  const cx = new Float64Array(6), cy = new Float64Array(6), cn = new Float64Array(6);
+  for (const i of inMask) { const r = region[i]; cx[r] += i % W; cy[r] += Math.floor(i / W); cn[r]++; }
+  const centers = REGIONS.map((_, r) => [cx[r] / cn[r], cy[r] / cn[r]]);
+
+  return { W, H, crop, photo: photo.el, maps, hp, region, scores, centers, oval: OVAL.map(P) };
 }
 
-// ---------- Darstellung ----------
-function showScores(scores) {
-  const total = Math.round(scores.reduce((t, s) => t + s.score, 0) / scores.length);
-  $('total').textContent = total;
-  $('scores').innerHTML = scores.map(s => {
-    const col = `rgb(${s.color})`;
-    return `<div class="row"><div class="top"><span><i class="dot" style="background:${col}"></i>${s.name}</span><b>${s.score}</b></div>
-      <div class="bar"><div style="width:${s.score}%;background:${col}"></div></div></div>`;
-  }).join('') + '<p class="small">100 = sehr ebenmäßig, wenig sichtbar</p>';
+// ---------- Anzeige ----------
+function levelColor(v) { // v auf der Skala 1 bis 5
+  const t = Math.min(3.999, Math.max(0, v - 1)), i = Math.floor(t), f = t - i;
+  const [a, b] = [LEVELS[i][1], LEVELS[i + 1][1]];
+  return a.map((x, k) => Math.round(x + (b[k] - x) * f));
+}
+const rgb = (c) => `rgb(${c})`;
+
+function bar(v, avgText = '') {
+  return `<div class="bar5"><div style="width:${v / 5 * 100}%;background:linear-gradient(90deg,${rgb(LEVELS[0][1])},${rgb(levelColor(v))})"></div><span>5</span></div>${avgText}`;
 }
 
-function texture(a, layerIds) {
-  const { W, H } = a, t = canvas(W, H);
-  t.ctx.drawImage(a.photo, 0, 0);
-  const d = t.ctx.getImageData(0, 0, W, H), p = d.data;
+function showPanel(a, cat) {
+  const s = a.scores[cat.id];
+  $('overall').innerHTML = `<div class="ov-top"><span>Gesamt · ${cat.name}</span></div>
+    <div class="ov-row"><b>${s.overall.toFixed(1)}</b>${bar(s.overall)}</div>`;
+  $('overall').style.borderColor = rgb(levelColor(s.overall));
+  $('regions').innerHTML = REGIONS.map((name, r) => `<div class="reg"><span>${name}</span>
+    <div class="ov-row"><b>${s.regions[r].toFixed(1)}</b>${bar(s.regions[r])}</div></div>`).join('');
+  $('legend').innerHTML = LEVELS.map(([name, col], i) =>
+    `<div class="lvl" style="background:${rgb(col)}"><span>${i + 1} ${name}</span><b>${s.levels[i]} %</b></div>`).join('');
+  drawMap(a, s);
+}
+
+// Kleine Gesichtskarte: jeder Bereich in der Farbe seiner Stufe, mit Zahl
+function drawMap(a, s) {
+  const { W, H } = a, big = canvas(W, H);
+  big.ctx.fillStyle = '#5a5a5a'; poly(big.ctx, a.oval); big.ctx.fill();
+  const d = big.ctx.getImageData(0, 0, W, H);
+  for (let i = 0; i < W * H; i++) if (a.region[i] >= 0) d.data.set([...levelColor(s.regions[a.region[i]]), 255], i * 4);
+  big.ctx.putImageData(d, 0, 0);
+  const el = $('map'), sc = 150 / W;
+  el.width = 150; el.height = Math.round(H * sc);
+  const c = el.getContext('2d');
+  c.drawImage(big.el, 0, 0, el.width, el.height);
+  c.font = '600 11px system-ui'; c.fillStyle = '#1b1b1b'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  a.centers.forEach(([x, y], r) => c.fillText(s.regions[r].toFixed(1), x * sc, y * sc));
+}
+
+function overlay(a, cat) {
+  const { W, H } = a, t = canvas(W, H), d = t.ctx.createImageData(W, H), p = d.data;
+  const m = a.maps[cat.id];
   for (let i = 0; i < W * H; i++) {
-    let r = p[i * 4], g = p[i * 4 + 1], b = p[i * 4 + 2];
-    if (layerIds.length) { // Foto etwas entsättigen, damit die Farben auffallen
-      const y = 0.3 * r + 0.59 * g + 0.11 * b;
-      r = y + (r - y) * .45; g = y + (g - y) * .45; b = y + (b - y) * .45;
+    if (a.region[i] < 0) continue;
+    const v = m[i];
+    let col, al;
+    if (cat.id === 'texture') { // Relief der Hautoberfläche in Grau
+      const g = Math.max(0, Math.min(255, 150 + a.hp[i] * 14)); col = [g, g, g]; al = .92;
+    } else if (cat.id === 'wrinkles') {
+      if (v < .12) continue; col = cat.color; al = Math.min(1, v * 1.8);
+    } else {
+      col = cat.color; al = Math.min(1, v * 1.1);
     }
-    for (const id of layerIds) {
-      const v = a.maps[id][i];
-      if (v <= 0) continue;
-      const col = LAYERS.find(l => l.id === id).color, al = Math.min(1, v) * .85;
-      r = r * (1 - al) + col[0] * al; g = g * (1 - al) + col[1] * al; b = b * (1 - al) + col[2] * al;
-    }
-    p[i * 4] = r; p[i * 4 + 1] = g; p[i * 4 + 2] = b;
+    p[i * 4] = col[0]; p[i * 4 + 1] = col[1]; p[i * 4 + 2] = col[2]; p[i * 4 + 3] = al * 255;
   }
   t.ctx.putImageData(d, 0, 0);
-  const tex = new THREE.CanvasTexture(t.el);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  return tex(t.el);
 }
+function tex(el) { const t = new THREE.CanvasTexture(el); t.colorSpace = THREE.SRGBColorSpace; return t; }
 
 let renderer;
-function show3d(a, lm, img) {
+function show(a, lm, img) {
   const el = $('view3d');
   const size = el.clientWidth;
   if (!renderer) renderer = new THREE.WebGLRenderer({ canvas: el, antialias: true, preserveDrawingBuffer: true });
@@ -191,11 +246,13 @@ function show3d(a, lm, img) {
   geo.setIndex([...triangles(pos), ...[EYE_L, EYE_R, LIPS_IN].flatMap(r => fan(r, pos))]);
   geo.computeVertexNormals();
 
-  const mat = new THREE.MeshStandardMaterial({ roughness: .75, metalness: 0 });
-  const mesh = new THREE.Mesh(geo, mat);
+  const base = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex(a.photo), roughness: .75 }));
+  const layerMat = new THREE.MeshStandardMaterial({ transparent: true, depthWrite: false, roughness: .75,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  const layer = new THREE.Mesh(geo, layerMat);
   const scene = new THREE.Scene();
   scene.background = new THREE.Color('#000');
-  scene.add(mesh, new THREE.AmbientLight('#fff', 1.6));
+  scene.add(base, layer, new THREE.AmbientLight('#fff', 1.6));
   const sun = new THREE.DirectionalLight('#fff', 1.6); sun.position.set(.3, .4, 1); scene.add(sun);
 
   const cam = new THREE.PerspectiveCamera(30, 1, .01, 10);
@@ -205,17 +262,18 @@ function show3d(a, lm, img) {
   ctl.minAzimuthAngle = -1.1; ctl.maxAzimuthAngle = 1.1;
   ctl.minPolarAngle = 1.0; ctl.maxPolarAngle = 2.1;
 
-  const views = [['all', 'Alle', LAYERS.map(l => l.id)], ...LAYERS.map(l => [l.id, l.name, [l.id]]), ['photo', 'Foto', []]];
-  const cache = {};
-  const tabs = $('tabs');
+  $('opacity').oninput = (e) => { layerMat.opacity = e.target.value / 100; };
+  layerMat.opacity = $('opacity').value / 100;
+
+  const cache = {}, tabs = $('tabs');
   tabs.innerHTML = '';
-  for (const [id, name, ids] of views) {
+  for (const cat of CATS) {
     const b = document.createElement('button');
-    const l = LAYERS.find(x => x.id === id);
-    b.innerHTML = (l ? `<i class="dot" style="background:rgb(${l.color})"></i>` : '') + name;
+    b.textContent = cat.name;
     b.onclick = () => {
       tabs.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
-      mat.map = cache[id] ||= texture(a, ids); mat.needsUpdate = true;
+      layerMat.map = cache[cat.id] ||= overlay(a, cat); layerMat.needsUpdate = true;
+      showPanel(a, cat);
     };
     tabs.append(b);
   }
@@ -234,22 +292,19 @@ function triangles(pos) {
   }
   const out = [];
   for (const [i, ni] of adj) for (const j of ni) if (j > i) for (const k of adj.get(j)) {
-    if (k <= j || !ni.has(k)) continue;
-    const cross = (pos[j*3] - pos[i*3]) * (pos[k*3+1] - pos[i*3+1]) - (pos[j*3+1] - pos[i*3+1]) * (pos[k*3] - pos[i*3]);
-    out.push(...(cross > 0 ? [i, j, k] : [i, k, j]));
+    if (k > j && ni.has(k)) out.push(...orient(i, j, k, pos));
   }
   return out;
 }
-
 // Augen und Mund schließen (das Gitter hat dort Löcher)
 function fan(ring, pos) {
   const out = [];
-  for (let n = 1; n < ring.length - 1; n++) {
-    const [i, j, k] = [ring[0], ring[n], ring[n + 1]];
-    const cross = (pos[j*3] - pos[i*3]) * (pos[k*3+1] - pos[i*3+1]) - (pos[j*3+1] - pos[i*3+1]) * (pos[k*3] - pos[i*3]);
-    out.push(...(cross > 0 ? [i, j, k] : [i, k, j]));
-  }
+  for (let n = 1; n < ring.length - 1; n++) out.push(...orient(ring[0], ring[n], ring[n + 1], pos));
   return out;
+}
+function orient(i, j, k, pos) {
+  const cross = (pos[j*3] - pos[i*3]) * (pos[k*3+1] - pos[i*3+1]) - (pos[j*3+1] - pos[i*3+1]) * (pos[k*3] - pos[i*3]);
+  return cross > 0 ? [i, j, k] : [i, k, j];
 }
 
 // ---------- Hilfen ----------
@@ -259,6 +314,7 @@ function canvas(w, h) {
 }
 function poly(c, pts) { c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath(); }
 function clamp(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+function mean(a) { return a.reduce((t, v) => t + v, 0) / a.length; }
 function pct(arr, q) { const s = Float32Array.from(arr).sort(); return s[Math.floor(q * (s.length - 1))]; }
 function lab(r, g, b) {
   const f = (v) => { v /= 255; return v > .04045 ? ((v + .055) / 1.055) ** 2.4 : v / 12.92; };
