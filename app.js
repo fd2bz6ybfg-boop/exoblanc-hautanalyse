@@ -1,29 +1,8 @@
 import { FaceLandmarker, FilesetResolver } from './vendor/mediapipe/vision_bundle.mjs';
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
+import { analyse, CATS, REGIONS, LEVELS, EYE_L, EYE_R, LIPS_IN, canvas, poly } from './analysis.js';
 
-// Feste Punktlisten aus dem MediaPipe-Gesichtsmodell (478 Punkte)
-const OVAL = [10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
-const LIPS = [61,185,40,39,37,0,267,269,270,409,291,375,321,405,314,17,84,181,91,146];
-const EYE_L = [33,246,161,160,159,158,157,173,133,155,154,153,145,144,163,7];
-const EYE_R = [263,466,388,387,386,385,384,398,362,382,381,380,374,373,390,249];
-const BROW_L = [70,63,105,66,107,55,65,52,53,46];
-const BROW_R = [300,293,334,296,336,285,295,282,283,276];
-const LIPS_IN = [78,191,80,81,82,13,312,311,310,415,308,324,318,402,317,14,87,178,88,95];
-const NOSTRILS = [64,98,97,2,326,327,294]; // Unterkante der Nase mit den Nasenlöchern
-
-// Bereiche wie im Vorbild-Video. k = Empfindlichkeit für die Skala 1 bis 5
-const CATS = [
-  { id: 'wrinkles', name: 'Falten',         k: 9,  color: [150, 255, 60] },
-  { id: 'texture',  name: 'Hautstruktur',   k: 5 },
-  { id: 'red',      name: 'Rötungen',       k: 9,  color: [200, 25, 40] },
-  { id: 'spots',    name: 'Pigmentflecken', k: 40, color: [120, 70, 35] },
-];
-const REGIONS = ['Stirn', 'Unter dem Auge links', 'Unter dem Auge rechts', 'Wange links', 'Wange rechts', 'Nase & Mund'];
-const LEVELS = [
-  ['sehr leicht', [46, 204, 113]], ['leicht', [126, 217, 87]], ['mittel', [201, 217, 74]],
-  ['stark', [217, 144, 47]], ['sehr stark', [217, 68, 58]],
-];
 
 const $ = (id) => document.getElementById(id);
 const screens = ['scan', 'result', 'summary'];
@@ -55,7 +34,7 @@ startCamera();
 async function startCamera() {
   $('scanStatus').textContent = 'Kamera wird gestartet';
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 1280 } }, audio: false });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false });
     $('video').srcObject = stream; await $('video').play();
     $('scanStatus').textContent = '';
   } catch {
@@ -70,9 +49,18 @@ $('shoot').onclick = async () => {
   $('shoot').disabled = true;
   for (const n of [3, 2, 1]) { $('count').textContent = n; await wait(1000); }
   $('count').textContent = '';
-  const v = $('video'), c = canvas(v.videoWidth, v.videoHeight);
-  c.ctx.translate(c.el.width, 0); c.ctx.scale(-1, 1); // wie ein Spiegel, so wie auf dem Bildschirm
-  c.ctx.drawImage(v, 0, 0);
+  // Foto in voller Auflösung, wenn das Gerät es kann, sonst das Bild aus dem Video
+  const v = $('video');
+  let src = v, w = v.videoWidth, h = v.videoHeight;
+  try {
+    if ('ImageCapture' in window) {
+      src = await createImageBitmap(await new ImageCapture(stream.getVideoTracks()[0]).takePhoto());
+      w = src.width; h = src.height;
+    }
+  } catch { src = v; w = v.videoWidth; h = v.videoHeight; }
+  const c = canvas(w, h);
+  c.ctx.translate(w, 0); c.ctx.scale(-1, 1); // wie ein Spiegel, so wie auf dem Bildschirm
+  c.ctx.drawImage(src, 0, 0, w, h);
   await analyseAndShow(c.el);
 };
 $('file').onchange = async (e) => {
@@ -92,8 +80,9 @@ async function analyseAndShow(src) {
     }
     const res = landmarker.detect(src);
     if (!res.faceLandmarks.length) throw new Error('Kein Gesicht erkannt. Bitte gerade in die Kamera schauen und noch einmal aufnehmen.');
-    const lm = res.faceLandmarks[0];
-    results[cat.id] = { a: analyse(src, lm), lm, src };
+    const lm = res.faceLandmarks[0], a = analyse(src, lm);
+    if (!a.ok) throw new Error(a.reason);
+    results[cat.id] = { a, lm, src };
     $('scanStatus').textContent = '';
     showResult(cat);
   } catch (err) {
@@ -151,101 +140,6 @@ function loadImage(file) {
     img.onerror = () => fail(new Error('Das Foto konnte nicht geöffnet werden.'));
     img.src = URL.createObjectURL(file);
   });
-}
-
-// ---------- Analyse ----------
-function analyse(img, lm) {
-  const iw = img.width, ih = img.height;
-  const xs = lm.map(p => p.x * iw), ys = lm.map(p => p.y * ih);
-  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
-  const m = 0.08 * (maxX - minX);
-  const crop = { x: minX - m, y: minY - m, w: maxX - minX + 2 * m, h: maxY - minY + 2 * m };
-  const W = 512, H = Math.round(W * crop.h / crop.w), s = W / crop.w, N = W * H;
-  const P = (i) => [(xs[i] - crop.x) * s, (ys[i] - crop.y) * s];
-
-  const photo = canvas(W, H);
-  photo.ctx.drawImage(img, crop.x, crop.y, crop.w, crop.h, 0, 0, W, H);
-  const px = photo.ctx.getImageData(0, 0, W, H).data;
-
-  // Hautmaske: Gesichtsoval ohne Augen, Brauen, Lippen, Nasenlöcher und ohne Rand
-  const mk = canvas(W, H), c = mk.ctx;
-  c.fillStyle = '#fff'; poly(c, OVAL.map(P)); c.fill();
-  c.fillStyle = c.strokeStyle = '#000'; c.lineJoin = 'round';
-  for (const [list, wdt] of [[EYE_L, .05], [EYE_R, .05], [BROW_L, .05], [BROW_R, .05], [LIPS, .03]]) {
-    c.lineWidth = wdt * W; poly(c, list.map(P)); c.fill(); c.stroke();
-  }
-  c.lineWidth = .04 * W; poly(c, OVAL.map(P)); c.stroke();
-  c.lineWidth = .035 * W; c.beginPath(); NOSTRILS.map(P).forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.stroke();
-  const md = c.getImageData(0, 0, W, H).data;
-
-  const L = new Float32Array(N), A = new Float32Array(N), inMask = [];
-  for (let i = 0; i < N; i++) {
-    const [l, aa] = lab(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
-    L[i] = l; A[i] = aa;
-    if (md[i * 4] > 128) inMask.push(i);
-  }
-  const medA = pct(inMask.map(i => A[i]), .5);
-  const L1 = blur(L, W, H, 1), L3 = blur(L, W, H, 3), L4 = blur(L, W, H, 4);
-  const hp = new Float32Array(N); for (let i = 0; i < N; i++) hp[i] = L1[i] - L4[i];
-  const rough = blur(hp.map(Math.abs), W, H, 3);
-  // Fleck = dunkler als die Umgebung in allen Richtungen (Falten und Schatten sind nur quer dunkler)
-  const R = 7, dirs = [1, W, W + 1, W - 1].map(d => d * R);
-  const spot = (i) => Math.min(...dirs.map(d => ((L3[i + d] ?? L3[i]) + (L3[i - d] ?? L3[i])) / 2 - L3[i]));
-
-  // Zonen, in denen Falten gesucht werden: Stirn, Augenpartie, Nase-Mund
-  const zn = canvas(W, H), z = zn.ctx; z.fillStyle = '#fff';
-  const browY = mean([...BROW_L, ...BROW_R].map(i => P(i)[1]));
-  z.fillRect(0, 0, W, browY - 0.02 * W);
-  const eye = Math.hypot(P(33)[0] - P(133)[0], P(33)[1] - P(133)[1]);
-  for (const [i, r, dy] of [[33, .9, 0], [263, .9, 0], [145, .8, .6], [374, .8, .6], [205, .7, 0], [425, .7, 0]]) {
-    z.beginPath(); z.arc(P(i)[0], P(i)[1] + dy * eye, r * eye, 0, 7); z.fill();
-  }
-  const zd = z.getImageData(0, 0, W, H).data;
-
-  // Bereiche (Bild ist gespiegelt: links im Bild = links aus Sicht der Kundin)
-  const eyeBottom = Math.max(P(145)[1], P(374)[1]), mid = P(168)[0];
-  const nmL = Math.min(P(129)[0], P(61)[0]), nmR = Math.max(P(358)[0], P(291)[0]);
-  const region = new Int8Array(N).fill(-1);
-  for (const i of inMask) {
-    const x = i % W, y = (i - x) / W;
-    region[i] = y < browY ? 0
-      : x > nmL && x < nmR ? 5
-      : y < eyeBottom + 0.8 * eye ? (x < mid ? 1 : 2)
-      : (x < mid ? 3 : 4);
-  }
-
-  const maps = {};
-  for (const ct of CATS) maps[ct.id] = new Float32Array(N);
-  for (const i of inMask) {
-    maps.wrinkles[i] = zd[i * 4] > 128 ? clamp((L4[i] - L1[i] - 2) / 5) : 0;
-    maps.texture[i] = clamp((rough[i] - 1.2) / 3);
-    maps.spots[i] = clamp((spot(i) - 2) / 5);
-    maps.red[i] = clamp((A[i] - medA - 4) / 10);
-  }
-
-  const scores = {};
-  for (const ct of CATS) {
-    const sum = new Float64Array(6), cnt = new Float64Array(6), lv = [0, 0, 0, 0, 0];
-    let all = 0;
-    for (const i of inMask) {
-      const v = maps[ct.id][i];
-      sum[region[i]] += v; cnt[region[i]]++; all += v;
-      lv[Math.min(4, Math.floor(v * 5))]++;
-    }
-    const toScale = (f) => Math.round(Math.min(5, 1 + f * ct.k) * 10) / 10;
-    scores[ct.id] = {
-      overall: toScale(all / inMask.length),
-      regions: REGIONS.map((_, r) => toScale(sum[r] / Math.max(1, cnt[r]))),
-      levels: lv.map(n => Math.round(n / inMask.length * 100)),
-    };
-  }
-
-  // Mittelpunkte der Bereiche für die Zahlen auf der kleinen Gesichtskarte
-  const cx = new Float64Array(6), cy = new Float64Array(6), cn = new Float64Array(6);
-  for (const i of inMask) { const r = region[i]; cx[r] += i % W; cy[r] += Math.floor(i / W); cn[r]++; }
-  const centers = REGIONS.map((_, r) => [cx[r] / cn[r], cy[r] / cn[r]]);
-
-  return { W, H, crop, photo: photo.el, maps, hp, region, scores, centers, oval: OVAL.map(P) };
 }
 
 // ---------- Anzeige ----------
@@ -376,41 +270,4 @@ function fan(ring, pos) {
 function orient(i, j, k, pos) {
   const cross = (pos[j*3] - pos[i*3]) * (pos[k*3+1] - pos[i*3+1]) - (pos[j*3+1] - pos[i*3+1]) * (pos[k*3] - pos[i*3]);
   return cross > 0 ? [i, j, k] : [i, k, j];
-}
-
-// ---------- Hilfen ----------
-function canvas(w, h) {
-  const el = document.createElement('canvas'); el.width = w; el.height = h;
-  return { el, ctx: el.getContext('2d', { willReadFrequently: true }) };
-}
-function poly(c, pts) { c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.closePath(); }
-function clamp(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
-function mean(a) { return a.reduce((t, v) => t + v, 0) / a.length; }
-function pct(arr, q) { const s = Float32Array.from(arr).sort(); return s[Math.floor(q * (s.length - 1))]; }
-function lab(r, g, b) {
-  const f = (v) => { v /= 255; return v > .04045 ? ((v + .055) / 1.055) ** 2.4 : v / 12.92; };
-  r = f(r); g = f(g); b = f(b);
-  const x = (r * .4124 + g * .3576 + b * .1805) / .9505, y = r * .2126 + g * .7152 + b * .0722, zz = (r * .0193 + g * .1192 + b * .9505) / 1.089;
-  const h = (t) => t > .008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
-  const fx = h(x), fy = h(y), fz = h(zz);
-  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
-}
-function blur(src, w, h, r) { // zweifacher Kastenfilter
-  let a = src, b = new Float32Array(src.length);
-  for (let pass = 0; pass < 2; pass++) {
-    for (let y = 0; y < h; y++) boxLine(a, b, y * w, 1, w, r);
-    const c = new Float32Array(src.length);
-    for (let x = 0; x < w; x++) boxLine(b, c, x, w, h, r);
-    a = c; b = new Float32Array(src.length);
-  }
-  return a;
-}
-function boxLine(src, dst, off, step, n, r) {
-  let sum = 0;
-  const at = (i) => src[off + Math.min(n - 1, Math.max(0, i)) * step];
-  for (let i = -r; i <= r; i++) sum += at(i);
-  for (let i = 0; i < n; i++) {
-    dst[off + i * step] = sum / (2 * r + 1);
-    sum += at(i + r + 1) - at(i - r);
-  }
 }

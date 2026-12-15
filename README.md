@@ -7,6 +7,11 @@ ergibt ein 3D-Gesicht mit Markierungen und Stufen von 1 (sehr leicht) bis
 
 - Alles läuft im Browser. Das Foto verlässt das Gerät nicht.
 - Werte sind Schätzungen aus dem Foto, keine Messung und keine Diagnose.
+- `analysis.js`: Qualitäts-Check (Gesichtsgröße, Kopfhaltung, Licht, Schärfe),
+  Falten über die Hesse-Matrix (lange, schmale Vertiefungen), Flecken als runde
+  dunkle Stellen, Hautstruktur als Unebenheit mittlerer Größe, Rötung gegenüber
+  dem eigenen Hautton. Die Skala 1 bis 5 (`lo`/`hi` in `CATS`) ist an wenigen
+  Porträts eingestellt und muss mit echten Fotos ohne Make-up nachgeeicht werden.
 
 Lokal starten: `python3 -m http.server` im Ordner, dann http://localhost:8000 öffnen.
 Auf Handy oder Tablet geht die Kamera nur über eine https-Adresse.
