@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EXOBLANC Hautanalyse</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/three.module.js" } }
+</script>
+</head>
+<body>
+<header>
+  <div class="logo">EXOBLANC <span>Hautanalyse</span></div>
+  <div class="hint">Prototyp für Kosmetikstudios</div>
+</header>
+
+<main>
+  <section id="start" class="card">
+    <h1>Foto der Kundin</h1>
+    <p>Gesicht gerade in die Kamera, ohne Make-up, gleichmäßiges Licht von vorn, keine Brille.</p>
+    <label class="btn">
+      Foto aufnehmen oder auswählen
+      <input id="file" type="file" accept="image/*" capture="user" hidden>
+    </label>
+    <p class="small">Das Foto bleibt auf diesem Gerät. Es wird nicht hochgeladen oder gespeichert.</p>
+    <p id="status" class="small"></p>
+  </section>
+
+  <section id="result" hidden>
+    <div class="viewer">
+      <canvas id="view3d"></canvas>
+      <div class="tabs" id="tabs"></div>
+      <p class="small center">Zum Drehen das Gesicht mit dem Finger oder der Maus ziehen.</p>
+    </div>
+    <aside class="card">
+      <h2>Hautbild</h2>
+      <div class="total"><span id="total">–</span><small>/ 100</small></div>
+      <div id="scores"></div>
+      <p class="note">Schätzung aus einem Handyfoto, keine Messung und keine medizinische Diagnose.
+        Licht, Kamera und Make-up verändern das Ergebnis.</p>
+      <button class="btn ghost" id="again">Neues Foto</button>
+    </aside>
+  </section>
+</main>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
