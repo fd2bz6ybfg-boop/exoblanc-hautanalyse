@@ -17,6 +17,7 @@ export const CATS = [
   { id: 'texture',  name: 'Hautstruktur',   lo: 0.45,  hi: 1.30 },
   { id: 'red',      name: 'Rötungen',       lo: 0.002, hi: 0.060, color: [200, 25, 40] },
   { id: 'spots',    name: 'Pigmentflecken', lo: 0.001, hi: 0.020, color: [120, 70, 35] },
+  { id: 'pores',    name: 'Poren',          lo: 0.004, hi: 0.016, color: [70, 40, 30] }, // ca. 15 bis 60 sichtbare Poren pro cm²
 ];
 export const REGIONS = ['Stirn', 'Unter dem Auge links', 'Unter dem Auge rechts', 'Wange links', 'Wange rechts', 'Nase & Mund'];
 export const LEVELS = [
@@ -28,6 +29,7 @@ export const LEVELS = [
 const MIN_FACE_PX = 380;     // Gesichtsbreite im Originalbild
 const MIN_SHARP = 0.25;      // feine Bilddetails auf der Haut
 const SPOT0 = 1.2;
+const PORE0 = 0.5;           // Mindesttiefe einer Pore
 const MAX_YAW = 0.12, MAX_ROLL = 0.14;
 
 export function analyse(img, lm) {
@@ -66,11 +68,12 @@ export function analyse(img, lm) {
   c.lineWidth = .04 * W; c.beginPath(); NOSTRILS.map(P).forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); c.stroke();
   const md = c.getImageData(0, 0, W, H).data;
 
-  const L = new Float32Array(N), A = new Float32Array(N);
+  const L = new Float32Array(N), A = new Float32Array(N), MEL = new Float32Array(N), HB = new Float32Array(N), SH = new Float32Array(N);
   let skin = [];
   for (let i = 0; i < N; i++) {
     const [l, a] = lab(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
     L[i] = l; A[i] = a;
+    [MEL[i], HB[i], SH[i]] = unmix(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
     if (md[i * 4] > 128) skin.push(i);
   }
   // Haare im Gesicht (Pony, Strähnen) ausschließen: deutlich dunkler als die Haut, mit etwas Abstand
@@ -96,6 +99,8 @@ export function analyse(img, lm) {
   const h1 = hessian(G1, W, H, 1.6), h2 = hessian(G2, W, H, 2.6);
   // Flecken: runde dunkle Stellen
   const h4 = hessian(G4, W, H, 5);
+  // Poren: kleine, runde, dunkle Punkte
+  const hp = hessian(G1, W, H, 1.2);
 
   // Zonen, in denen Falten gesucht werden: Stirn, Zornesfalte, Augenpartie, Nase-Mund, Mundwinkel
   const zn = canvas(W, H), z = zn.ctx; z.fillStyle = '#fff';
@@ -111,7 +116,7 @@ export function analyse(img, lm) {
   const baseA = pct(skin.map(i => A[i]), .5);
 
   const maps = {}; for (const ct of CATS) maps[ct.id] = new Float32Array(N);
-  const raw = { wrinkles: new Float32Array(N), texture: new Float32Array(N), red: new Float32Array(N), spots: new Float32Array(N) };
+  const raw = { wrinkles: new Float32Array(N), texture: new Float32Array(N), red: new Float32Array(N), spots: new Float32Array(N), pores: new Float32Array(N) };
   // Hautstruktur: Unebenheit mittlerer Größe (Poren, Unregelmäßigkeiten), nicht das Bildrauschen
   const band = new Float32Array(N); for (let i = 0; i < N; i++) band[i] = Math.abs(G1[i] - G4[i]);
   const rough = blur(band, W, H, 4);
@@ -134,10 +139,20 @@ export function analyse(img, lm) {
   }
 
   // Messwerte je Bereich und Umrechnung auf die Stufen 1 bis 5
+  // Poren nur in den Porenzonen (Stirn, Nase, Kinn, Wangen) zählen, je Pore ein Punkt
+  const poreZone = (r) => r === 0 || r >= 3;
+  const pores = [];
+  for (const i of skin) {
+    const b = hp.l2[i];
+    if (b < PORE0 || b < .5 * hp.l1[i] || !poreZone(region[i]) || valley(h1, i) > 1) continue;
+    if (b < hp.l2[i - 1] || b < hp.l2[i + 1] || b < hp.l2[i - W] || b < hp.l2[i + W]) continue;
+    raw.pores[i] = 1; pores.push(i);
+  }
+
   const scores = {}, metrics = {};
   for (const ct of CATS) {
     const sum = new Float64Array(6), cnt = new Float64Array(6);
-    for (const i of skin) { sum[region[i]] += raw[ct.id][i]; cnt[region[i]]++; }
+    for (const i of skin) { if (ct.id === 'pores' && !poreZone(region[i])) continue; sum[region[i]] += raw[ct.id][i]; cnt[region[i]]++; }
     const reg = REGIONS.map((_, r) => sum[r] / Math.max(1, cnt[r]));
     const toLevel = (v) => 1 + 4 * clamp((v - ct.lo) / (ct.hi - ct.lo));
     const map = maps[ct.id], lv = [0, 0, 0, 0, 0];
@@ -146,10 +161,11 @@ export function analyse(img, lm) {
       map[i] = ct.id === 'texture' ? clamp((raw.texture[i] - ct.lo) / (ct.hi - ct.lo)) : thick ? clamp(thick[i] * 3) : raw[ct.id][i];
       lv[Math.min(4, Math.floor(map[i] * 5))]++;
     }
-    const regions = reg.map(v => round1(toLevel(v)));
-    metrics[ct.id] = { overall: mean(reg), regions: reg };
+    const use = REGIONS.map((_, r) => ct.id !== 'pores' || poreZone(r)); // unter den Augen keine Poren-Wertung
+    const regions = reg.map((v, r) => use[r] ? round1(toLevel(v)) : null);
+    metrics[ct.id] = { overall: mean(reg.filter((_, r) => use[r])), regions: reg };
     scores[ct.id] = {
-      overall: round1(mean(regions)),
+      overall: round1(mean(regions.filter(v => v !== null))),
       regions,
       levels: lv.map(n => Math.round(n / skin.length * 100)),
     };
@@ -160,11 +176,52 @@ export function analyse(img, lm) {
   for (const i of skin) { const r = region[i]; cx[r] += i % W; cy[r] += Math.floor(i / W); cn[r]++; }
   const centers = REGIONS.map((_, r) => [cx[r] / cn[r], cy[r] / cn[r]]);
 
-  return { ok: true, W, H, crop, photo: photo.el, maps, hp: fine, region, scores, metrics, centers, oval: OVAL.map(P),
+  // Farbtrennung für die Ansichten wie bei Analysegeräten: Pigment (braun) und Durchblutung (rot)
+  // Licht und Schatten der Gesichtsform herausrechnen (im Gerät sorgt gleichmäßiges Licht dafür)
+  // Glanzstellen (Spiegelung) zählen nicht mit
+  const hiL = pct(skin.map(i => L[i]), .97), msk = new Float32Array(N);
+  for (const i of skin) if (L[i] < hiL) msk[i] = 1;
+  const mb = (v, r) => { const t = new Float32Array(N); for (let i = 0; i < N; i++) t[i] = v[i] * msk[i];
+    const u = blur(t, W, H, r), w = blur(msk, W, H, r); for (let i = 0; i < N; i++) u[i] = w[i] > .01 ? u[i] / w[i] : 0; return u; };
+  const flat = (v, r) => { unshade(v, SH, skin); const f = blur(v, W, H, 1), g = mb(v, r); for (let i = 0; i < N; i++) f[i] -= g[i]; return f; };
+  const mel = norm(flat(MEL, 40), skin), hb = norm(flat(HB, 60), skin);
+
+  const face = new Uint8Array(N); for (let i = 0; i < N; i++) face[i] = md[i * 4] > 128 ? 1 : 0;
+
+  return { ok: true, W, H, crop, photo: photo.el, maps, hp: fine, mel, hb, face, pores, poreZone, region, scores, metrics, centers, oval: OVAL.map(P),
     quality: { faceW: Math.round(faceW), sharp: +sharp.toFixed(2), light: +medL.toFixed(0), yaw: +yaw.toFixed(2), roll: +roll.toFixed(2) } };
 }
 
 function fail(reason) { return { ok: false, reason }; }
+
+// Hautfarbe in Melanin, Hämoglobin und Schattierung zerlegen (optische Dichte, Lambert-Beer).
+// Richtungen aus den Absorptionskurven: Melanin nimmt zu Blau stark zu, Hämoglobin schluckt vor allem Grün.
+const VM = [0.33, 0.47, 0.82], VH = [0.08, 0.81, 0.58], VS = [0.577, 0.577, 0.577];
+const UNMIX = inv3([[VM[0], VH[0], VS[0]], [VM[1], VH[1], VS[1]], [VM[2], VH[2], VS[2]]]);
+const LIN = Float32Array.from({ length: 256 }, (_, v) => { v /= 255; return -Math.log(Math.max(.004, v > .04045 ? ((v + .055) / 1.055) ** 2.4 : v / 12.92)); });
+function unmix(r, g, b) {
+  const d = [LIN[r], LIN[g], LIN[b]], M = UNMIX;
+  return M.map(r => r[0] * d[0] + r[1] * d[1] + r[2] * d[2]);
+}
+// Was vom Schatten noch im Wert steckt (lineare Abhängigkeit), abziehen
+function unshade(v, sh, skin) {
+  let n = 0, ms = 0, mv = 0, cov = 0, vs = 0;
+  for (const i of skin) { n++; ms += sh[i]; mv += v[i]; }
+  ms /= n; mv /= n;
+  for (const i of skin) { cov += (sh[i] - ms) * (v[i] - mv); vs += (sh[i] - ms) ** 2; }
+  const k = cov / vs;
+  for (let i = 0; i < v.length; i++) v[i] -= k * (sh[i] - ms);
+}
+function inv3(m) {
+  const [[a, b, c], [d, e, f], [g, h, k]] = m, A = e * k - f * h, B = f * g - d * k, C = d * h - e * g, det = a * A + b * B + c * C;
+  return [[A, c * h - b * k, b * f - c * e], [B, a * k - c * g, c * d - a * f], [C, b * g - a * h, a * e - b * d]].map(r => r.map(v => v / det));
+}
+// Auf 0 bis 1 bringen, bezogen auf die Haut dieses Gesichts
+function norm(v, skin) {
+  const lo = pct(skin.map(i => v[i]), .02), hi = pct(skin.map(i => v[i]), .995), out = new Float32Array(v.length);
+  for (let i = 0; i < v.length; i++) out[i] = clamp((v[i] - lo) / (hi - lo));
+  return out;
+}
 
 // Eigenwerte der Hesse-Matrix (Krümmung der Helligkeit), mit σ² auf die Größe normiert
 function hessian(G, W, H, sigma) {

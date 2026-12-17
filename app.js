@@ -159,8 +159,9 @@ function showPanel(a, cat) {
   $('overall').innerHTML = `<div class="ov-top"><span>${cat.name} · Gesamt</span></div>
     <div class="ov-row"><b>${s.overall.toFixed(1)}</b>${bar(s.overall)}</div>`;
   $('overall').style.borderColor = rgb(levelColor(s.overall));
-  $('regions').innerHTML = REGIONS.map((name, r) => `<div class="reg"><span>${name}</span>
+  $('regions').innerHTML = REGIONS.map((name, r) => s.regions[r] === null ? '' : `<div class="reg"><span>${name}</span>
     <div class="ov-row"><b>${s.regions[r].toFixed(1)}</b>${bar(s.regions[r])}</div></div>`).join('');
+  $('viewNote').textContent = VIEW_NOTE[cat.id] || '';
   $('legend').innerHTML = LEVELS.map(([name, col], i) =>
     `<div class="lvl" style="background:${rgb(col)}"><span>${i + 1} ${name}</span><b>${s.levels[i]} %</b></div>`).join('');
   drawMap(a, s, $('map'));
@@ -171,24 +172,37 @@ function drawMap(a, s, el) {
   const { W, H } = a, big = canvas(W, H);
   big.ctx.fillStyle = '#5a5a5a'; poly(big.ctx, a.oval); big.ctx.fill();
   const d = big.ctx.getImageData(0, 0, W, H);
-  for (let i = 0; i < W * H; i++) if (a.region[i] >= 0) d.data.set([...levelColor(s.regions[a.region[i]]), 255], i * 4);
+  for (let i = 0; i < W * H; i++) { const v = s.regions[a.region[i]]; if (a.region[i] >= 0 && v !== null) d.data.set([...levelColor(v), 255], i * 4); }
   big.ctx.putImageData(d, 0, 0);
   const sc = 150 / W;
   el.width = 150; el.height = Math.round(H * sc);
   const c = el.getContext('2d');
   c.drawImage(big.el, 0, 0, el.width, el.height);
   c.font = '600 11px system-ui'; c.fillStyle = '#1b1b1b'; c.textAlign = 'center'; c.textBaseline = 'middle';
-  a.centers.forEach(([x, y], r) => c.fillText(s.regions[r].toFixed(1), x * sc, y * sc));
+  a.centers.forEach(([x, y], r) => s.regions[r] !== null && c.fillText(s.regions[r].toFixed(1), x * sc, y * sc));
 }
 
+// Ansichten wie bei Analysegeräten: Pigment braun, Durchblutung rot, Poren als Punkte in ihren Zonen
+const VIEWS = { spots: ['mel', [238, 186, 140], [85, 32, 8]], red: ['hb', [252, 240, 240], [125, 0, 25]] };
+const VIEW_NOTE = {
+  spots: 'Pigment-Ansicht: je dunkler das Braun, desto mehr Pigment in der Haut.',
+  red: 'Rötungs-Ansicht: je dunkler das Rot, desto stärker die Durchblutung.',
+  pores: 'Poren-Ansicht: jeder Punkt eine sichtbare Pore. Gezählt wird in den umrandeten Zonen.',
+};
 function overlay(a, cat) {
   const { W, H } = a, t = canvas(W, H), d = t.ctx.createImageData(W, H), p = d.data;
-  const m = a.maps[cat.id];
+  const m = a.maps[cat.id], view = VIEWS[cat.id];
   for (let i = 0; i < W * H; i++) {
-    if (a.region[i] < 0) continue;
+    if (view ? !a.face[i] : a.region[i] < 0) continue;
     const v = m[i];
     let col, al;
-    if (cat.id === 'texture') { // Relief der Hautoberfläche in Grau
+    if (view) { // ganze Haut eingefärbt
+      const [key, lo, hi] = view, f = a[key][i]; col = lo.map((x, k) => x + (hi[k] - x) * f); al = 1;
+    } else if (cat.id === 'pores') { // Zonenrand
+      const z = a.poreZone(a.region[i]), x = i % W;
+      if (x < 1 || x >= W - 1 || [i - 1, i + 1, i - W, i + W, i - 2, i + 2, i - 2 * W, i + 2 * W].every(j => a.region[j] >= 0 && a.poreZone(a.region[j]) === z)) continue;
+      if (!z) continue; col = [176, 140, 230]; al = 1;
+    } else if (cat.id === 'texture') { // Relief der Hautoberfläche in Grau
       const g = Math.max(0, Math.min(255, 150 + a.hp[i] * 14)); col = [g, g, g]; al = .92;
     } else if (cat.id === 'wrinkles') {
       if (v < .12) continue; col = cat.color; al = Math.min(1, v * 1.8);
@@ -198,6 +212,10 @@ function overlay(a, cat) {
     p[i * 4] = col[0]; p[i * 4 + 1] = col[1]; p[i * 4 + 2] = col[2]; p[i * 4 + 3] = al * 255;
   }
   t.ctx.putImageData(d, 0, 0);
+  if (cat.id === 'pores') {
+    t.ctx.fillStyle = `rgb(${cat.color})`;
+    for (const i of a.pores) { t.ctx.beginPath(); t.ctx.arc(i % W, Math.floor(i / W), 2.2, 0, 7); t.ctx.fill(); }
+  }
   return tex(t.el);
 }
 function tex(el) { const t = new THREE.CanvasTexture(el); t.colorSpace = THREE.SRGBColorSpace; return t; }
