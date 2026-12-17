@@ -44,7 +44,9 @@ h3 { font-size: 14px; font-weight: 500; text-align: center; margin: 14px 0 6px; 
 #scan:not([hidden]) { display: block; max-width: 520px; margin: 0 auto; text-align: center; }
 .cam { position: relative; background: #000; border-radius: 16px; overflow: hidden; height: min(60vh, 640px); }
 .cam video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
-.guide { position: absolute; left: 22%; right: 22%; top: 14%; bottom: 18%; border: 2px dashed var(--ice); border-radius: 50%; }
+.guide { position: absolute; left: 50%; top: 47%; height: 72%; aspect-ratio: 3 / 4; transform: translate(-50%, -50%); border: 2px dashed var(--ice); border-radius: 50%; transition: border-color .2s; }
+.guide.ok { border: 4px solid #2ecc71; box-shadow: 0 0 24px rgba(46, 204, 113, .6); }
+#hint { position: absolute; left: 50%; bottom: 4%; transform: translateX(-50%); background: rgba(10, 20, 40, .8); color: #fff; padding: 8px 16px; border-radius: 20px; font-size: 18px; width: max-content; max-width: 88%; text-align: center; }
 #count { position: absolute; inset: 0; display: grid; place-items: center; font-size: 96px; font-weight: 700; }
 .step { margin: 14px 0 8px; color: var(--ice); }
 .tabs button.done::after { content: " ✓"; }

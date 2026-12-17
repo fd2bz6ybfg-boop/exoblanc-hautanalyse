@@ -1,25 +1,25 @@
 import { FaceLandmarker, FilesetResolver } from './vendor/mediapipe/vision_bundle.mjs';
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
-import { analyse, CATS, REGIONS, LEVELS, EYE_L, EYE_R, LIPS_IN, canvas, poly } from './analysis.js';
+import { analyse, CATS, REGIONS, LEVELS, OVAL, EYE_L, EYE_R, LIPS_IN, canvas, poly } from './analysis.js';
 
 
 const $ = (id) => document.getElementById(id);
 const screens = ['scan', 'result', 'summary'];
 const go = (id) => screens.forEach(x => { $(x).hidden = x !== id; });
-let landmarker, stream, cat = null;
+let landmarker, live, files, stream, cat = null, busy = false;
 const results = {}; // je Bereich: { a, lm, src }
 
 // Bereichs-Knöpfe auf dem Kamera-Bildschirm
 for (const c of CATS) {
   const b = document.createElement('button');
   b.textContent = c.name; b.dataset.id = c.id;
-  b.onclick = () => { cat = c; markCats(); ready(); };
+  b.onclick = () => { cat = c; markCats(); ready(); unlockSpeech(); };
   $('cats').append(b);
 }
 // Aufnehmen erst, wenn ein Bereich gewählt ist und die Kundin eingewilligt hat
-function ready() { $('shoot').disabled = !(cat && $('consent').checked); }
-$('consent').onchange = ready;
+function ready() { $('shoot').disabled = busy || !(cat && $('consent').checked); }
+$('consent').onchange = () => { ready(); unlockSpeech(); };
 
 function markCats() {
   for (const b of $('cats').children) {
@@ -37,6 +37,7 @@ async function startCamera() {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false });
     $('video').srcObject = stream; await $('video').play();
     $('scanStatus').textContent = '';
+    startGuide();
   } catch {
     stream = null; $('video').parentElement.hidden = true;
     $('scanStatus').textContent = 'Kamera nicht verfügbar. Beim Aufnehmen wird stattdessen ein Foto ausgewählt.';
@@ -46,9 +47,16 @@ async function startCamera() {
 
 $('shoot').onclick = async () => {
   if (!stream) return $('file').click();
-  $('shoot').disabled = true;
+  if (counting) return;
+  busy = true; ready();
   for (const n of [3, 2, 1]) { $('count').textContent = n; await wait(1000); }
   $('count').textContent = '';
+  await capture();
+};
+
+// Foto aufnehmen und auswerten
+async function capture() {
+  busy = true; ready();
   // Foto in voller Auflösung, wenn das Gerät es kann, sonst das Bild aus dem Video
   const v = $('video');
   let src = v, w = v.videoWidth, h = v.videoHeight;
@@ -62,7 +70,80 @@ $('shoot').onclick = async () => {
   c.ctx.translate(w, 0); c.ctx.scale(-1, 1); // wie ein Spiegel, so wie auf dem Bildschirm
   c.ctx.drawImage(src, 0, 0, w, h);
   await analyseAndShow(c.el);
-};
+  busy = false; okSince = performance.now() + 3000; ready(); // kurze Pause, bevor es von selbst weitergeht
+}
+
+// ---------- Live-Hilfe beim Einrichten des Gesichts im Oval ----------
+let okSince = 0, aligned = false, lastSaid = '', saidAt = 0;
+async function startGuide() {
+  try {
+    live = await FaceLandmarker.createFromOptions(await getFiles(), {
+      baseOptions: { modelAssetPath: './vendor/mediapipe/face_landmarker.task' }, runningMode: 'VIDEO', numFaces: 1,
+    });
+  } catch { return; } // ohne Live-Hilfe bleibt der Knopf „Aufnehmen“
+  const tick = () => { try { guideStep(); } catch (e) { console.error(e); } setTimeout(tick, 150); };
+  tick();
+}
+function guideStep() {
+  const v = $('video');
+  if ($('scan').hidden || busy || v.readyState < 2) return;
+  const res = live.detectForVideo(v, performance.now());
+  const msg = position(res.faceLandmarks[0]);
+  aligned = !msg;
+  $('guide').classList.toggle('ok', aligned);
+  if (counting) return;
+  if (!aligned) { okSince = 0; hint(msg, true); return; }
+  if (!(cat && $('consent').checked)) { okSince = 0; hint('Gut so. Bitte Bereich wählen und Einwilligung bestätigen.'); return; }
+  hint('Gut so. Bitte nicht bewegen.');
+  okSince ||= performance.now();
+  if (performance.now() - okSince > 800) countdown();
+}
+// Was muss die Kundin tun? Leer = alles passt. Das Bild ist gespiegelt wie ein Spiegel.
+function position(lm) {
+  if (!lm) return 'Bitte das Gesicht ins Oval bringen.';
+  const v = $('video'), box = v.getBoundingClientRect(), g = $('guide').getBoundingClientRect();
+  const sc = Math.max(box.width / v.videoWidth, box.height / v.videoHeight);
+  const ox = (box.width - v.videoWidth * sc) / 2, oy = (box.height - v.videoHeight * sc) / 2;
+  const X = (i) => box.width - (ox + lm[i].x * v.videoWidth * sc), Y = (i) => oy + lm[i].y * v.videoHeight * sc;
+  const xs = OVAL.map(X), ys = OVAL.map(Y);
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+  const size = (Math.max(...ys) - Math.min(...ys)) / g.height;
+  const gx = g.left - box.left + g.width / 2, gy = g.top - box.top + g.height / 2;
+  if (size < .75) return 'Bitte etwas näher kommen.';
+  if (size > 1.05) return 'Bitte etwas weiter weg.';
+  if (cx < gx - .1 * g.width) return 'Bitte etwas nach rechts.';
+  if (cx > gx + .1 * g.width) return 'Bitte etwas nach links.';
+  if (cy < gy - .1 * g.height) return 'Bitte etwas tiefer.';
+  if (cy > gy + .1 * g.height) return 'Bitte etwas höher.';
+  const eL = (lm[33].x + lm[133].x) / 2, eR = (lm[263].x + lm[362].x) / 2, eyeDist = Math.hypot((eR - eL) * v.videoWidth, ((lm[263].y + lm[362].y) - (lm[33].y + lm[133].y)) / 2 * v.videoHeight);
+  if (Math.abs((lm[1].x - (eL + eR) / 2) * v.videoWidth / eyeDist) > .09) return 'Bitte gerade in die Kamera schauen.';
+  if (Math.abs(((lm[263].y + lm[362].y) - (lm[33].y + lm[133].y)) / 2 * v.videoHeight / eyeDist) > .1) return 'Bitte den Kopf gerade halten.';
+  return '';
+}
+// Von selbst herunterzählen; bewegt sich die Kundin, wird abgebrochen
+let counting = false;
+async function countdown() {
+  counting = true; say('Bitte nicht bewegen.');
+  for (const n of [3, 2, 1]) {
+    $('count').textContent = n;
+    await wait(1000);
+    if (!aligned || $('scan').hidden) { $('count').textContent = ''; counting = false; okSince = 0; return; }
+  }
+  $('count').textContent = ''; counting = false;
+  hint(''); await capture();
+}
+function hint(text, speak) { $('hint').textContent = text; $('hint').hidden = !text; if (speak) say(text); }
+// Ansage per Sprachausgabe des Geräts, dieselbe Ansage höchstens alle 5 Sekunden
+function say(text) {
+  if (!('speechSynthesis' in window) || !text) return;
+  if (text === lastSaid && performance.now() - saidAt < 5000) return;
+  lastSaid = text; saidAt = performance.now();
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text); u.lang = 'de-DE'; speechSynthesis.speak(u);
+}
+// Manche Handys sprechen erst nach einer ersten Berührung
+function unlockSpeech() { if ('speechSynthesis' in window && !lastSaid) { lastSaid = ' '; speechSynthesis.speak(new SpeechSynthesisUtterance('')); } }
+async function getFiles() { return files ||= await FilesetResolver.forVisionTasks('./vendor/mediapipe/wasm'); }
 $('file').onchange = async (e) => {
   const f = e.target.files[0]; e.target.value = '';
   if (f) await analyseAndShow(await loadImage(f));
@@ -72,8 +153,7 @@ async function analyseAndShow(src) {
   $('scanStatus').textContent = `${cat.name} wird analysiert`;
   try {
     if (!landmarker) {
-      const files = await FilesetResolver.forVisionTasks('./vendor/mediapipe/wasm');
-      landmarker = await FaceLandmarker.createFromOptions(files, {
+      landmarker = await FaceLandmarker.createFromOptions(await getFiles(), {
         baseOptions: { modelAssetPath: './vendor/mediapipe/face_landmarker.task' },
         runningMode: 'IMAGE', numFaces: 1,
       });
@@ -87,7 +167,7 @@ async function analyseAndShow(src) {
     showResult(cat);
   } catch (err) {
     console.error(err);
-    $('scanStatus').textContent = err.message;
+    $('scanStatus').textContent = err.message; say(err.message);
   }
   ready();
 }
