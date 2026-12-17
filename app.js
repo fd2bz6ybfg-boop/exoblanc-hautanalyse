@@ -19,7 +19,12 @@ for (const c of CATS) {
 }
 // Aufnehmen erst, wenn ein Bereich gewählt ist und die Kundin eingewilligt hat
 function ready() { $('shoot').disabled = busy || !(cat && $('consent').checked); }
-$('consent').onchange = () => { ready(); unlockSpeech(); };
+// Mit dem Haken startet die Analyse von selbst beim ersten offenen Bereich (Falten zuerst)
+$('consent').onchange = () => {
+  unlockSpeech();
+  if ($('consent').checked && !cat) cat = CATS.find(c => !results[c.id]) || null;
+  markCats(); ready();
+};
 
 function markCats() {
   for (const b of $('cats').children) {
@@ -93,7 +98,8 @@ function guideStep() {
   $('guide').classList.toggle('ok', aligned);
   if (counting) return;
   if (!aligned) { okSince = 0; hint(msg, true); return; }
-  if (!(cat && $('consent').checked)) { okSince = 0; hint('Gut so. Bitte Bereich wählen und Einwilligung bestätigen.'); return; }
+  if (!$('consent').checked) { okSince = 0; hint('Gut so. Bitte zuerst oben die Einwilligung bestätigen.'); return; }
+  if (!cat) { okSince = 0; hint(''); return; }
   hint('Gut so. Bitte nicht bewegen.');
   okSince ||= performance.now();
   if (performance.now() - okSince > 800) countdown();
@@ -134,8 +140,10 @@ async function countdown() {
 }
 function hint(text, speak) { $('hint').textContent = text; $('hint').hidden = !text; if (speak) say(text); }
 // Ansage per Sprachausgabe des Geräts, dieselbe Ansage höchstens alle 5 Sekunden
-function say(text) {
+let quietUntil = 0;
+function say(text, important) { // wichtige Ansagen werden nicht von Positions-Hinweisen unterbrochen
   if (!('speechSynthesis' in window) || !text) return;
+  if (important) quietUntil = performance.now() + 3000; else if (performance.now() < quietUntil) return;
   if (text === lastSaid && performance.now() - saidAt < 5000) return;
   lastSaid = text; saidAt = performance.now();
   speechSynthesis.cancel();
@@ -164,16 +172,30 @@ async function analyseAndShow(src) {
     if (!a.ok) throw new Error(a.reason);
     results[cat.id] = { a, lm, src };
     $('scanStatus').textContent = '';
-    showResult(cat);
+    advance();
   } catch (err) {
     console.error(err);
-    $('scanStatus').textContent = err.message; say(err.message);
+    $('scanStatus').textContent = err.message; say(err.message, true);
   }
   ready();
 }
 
+// Nach jedem Foto von selbst zum nächsten Bereich, am Ende die Auswertung
+function advance() {
+  const done = cat, next = CATS.find(c => !results[c.id]);
+  cat = next || null; markCats();
+  if (next) {
+    const t = `${done.name} fertig. Jetzt ${next.name}.`;
+    $('scanStatus').textContent = t; say(t, true);
+  } else {
+    say('Fertig. Hier ist die Auswertung.', true);
+    showSummary(); go('summary');
+  }
+}
+
 function showResult(c) {
   go('result');
+  $('next').hidden = !CATS.some(x => !results[x.id]);
   const r = results[c.id];
   showPanel(r.a, c);
   show(r.a, r.lm, r.src, c);
